@@ -1,14 +1,39 @@
-"""API key security: only requests with a valid key reach the MCP server.
+"""Security: personal keys, and the check on every request.
 
-A client can send its key in either of two ways:
+A user signs in at /login and gets a personal key. A client sends it either way:
   * header:  Authorization: Bearer <key>
   * URL:     http://host/mcp?key=<key>
 """
 
+import hashlib
+import hmac
+import os
 import secrets
 from urllib.parse import parse_qs
 
 from starlette.responses import JSONResponse
+
+from users import password_hash
+
+LOGIN_PATH = "/login"  # the only page that needs no key
+
+
+def make_key(username: str) -> str:
+    """The user's key: their name, signed with a secret only the server knows.
+
+    The key itself is not stored. Removing the user cancels it.
+    """
+    message = f"{username}:{password_hash(username)}"
+    signature = hmac.new(os.environ["MCP_SECRET"].encode(), message.encode(), hashlib.sha256)
+    return f"{username}.{signature.hexdigest()}"
+
+
+def is_valid_key(key: str) -> bool:
+    username = key.rpartition(".")[0]
+    if password_hash(username) is None:
+        return False
+    # compare_digest takes the same time for right and wrong guesses.
+    return secrets.compare_digest(key.encode(), make_key(username).encode())
 
 
 def _key_from(scope) -> str:
@@ -20,21 +45,16 @@ def _key_from(scope) -> str:
     return query.get("key", [""])[0]
 
 
-class ApiKeyMiddleware:
-    """Sits in front of the MCP app and checks every HTTP request."""
+class KeyCheck:
+    """Sits in front of the server and checks every HTTP request."""
 
-    def __init__(self, app, api_keys: list[str]):
+    def __init__(self, app):
         self.app = app
-        self.api_keys = api_keys
-
-    def _is_valid(self, key: str) -> bool:
-        # compare_digest takes the same time for right and wrong guesses.
-        return any(secrets.compare_digest(key.encode(), valid.encode()) for valid in self.api_keys)
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and not self._is_valid(_key_from(scope)):
+        if scope["type"] == "http" and scope["path"] != LOGIN_PATH and not is_valid_key(_key_from(scope)):
             response = JSONResponse(
-                {"error": "Missing or invalid API key"},
+                {"error": f"Missing or invalid key. Sign in at {LOGIN_PATH} to get yours."},
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )

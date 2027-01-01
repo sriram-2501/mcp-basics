@@ -1,18 +1,19 @@
 # MCP Basics: a secured restaurant tool server
 
-A small [MCP](https://modelcontextprotocol.io) server with three restaurant tools, protected by API keys. It shows how to publish tools and how to stop strangers from using them.
+A small [MCP](https://modelcontextprotocol.io) server with three restaurant tools, protected by a login. It shows how to publish tools and how to stop strangers from using them.
 
 ## How it works
 
 ```text
-MCP client  --- request + API key --->  auth.py  --->  mcp_server.py  --->  data.py
-                                           |
-                                           +---> 401 if the key is missing or wrong
+1. You      ---  create account       --->  /login   --->  your personal MCP link
+2. Claude   ---  MCP link (with key)  --->  auth.py  --->  mcp_server.py  --->  data.py
+                                              |
+                                              +---> 401 if the key is missing or wrong
 ```
 
 - A **tool** is a function with a name, typed arguments and a description.
 - An **MCP server** publishes tools. An **MCP client** lists and calls them.
-- An **API key** is a long secret string. The server accepts only the keys you chose.
+- A **key** identifies you. The server creates it from your account and a secret only it knows. Accounts are kept in a small SQLite file; keys are not stored.
 
 ## Tools
 
@@ -50,23 +51,21 @@ Install the dependencies:
 pip install -r requirements.txt
 ```
 
-## Create an API key
+## Set the secret
 
-Make a random key:
+Copy `backend/.env.example` to `backend/.env` and add a long random text:
+
+```ini
+MCP_SECRET=paste-a-long-random-text
+```
+
+Make the text with:
 
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Copy `backend/.env.example` to `backend/.env` and paste the key:
-
-```ini
-MCP_API_KEYS=paste-your-key-here
-```
-
-For several people, give each one their own key, separated by commas. To remove someone's access, delete their key and restart the server. Never commit `.env`.
-
-## Run the server
+## Run the server and create an account
 
 From `backend/`:
 
@@ -74,99 +73,52 @@ From `backend/`:
 python mcp_server.py --http
 ```
 
-It listens at `http://127.0.0.1:8080/mcp`. It will not start without a key.
+Open http://127.0.0.1:8080/login, type any username and password, and click **Create account**. The page shows your login and your MCP link. Next time, click **Sign in**.
 
-## Send the key
+## Manage users
 
-| Way | How | When to use it |
-|---|---|---|
-| Header | `Authorization: Bearer <key>` | Preferred |
-| URL | `/mcp?key=<key>` | When a client only accepts a URL |
+```bash
+python users.py list
+python users.py remove asha
+```
 
-A key in a URL is easy to leak through screenshots, browser history and proxy logs. Over the internet, always use `https`.
+Removing a user cancels their link immediately. Passwords are stored as hashes in `users.db`, which Git ignores.
 
 ## See the security working
 
-With the server running, save this as `client.py`, put your key in it, and run it in a second terminal with the same environment:
+| Try | Result |
+|---|---|
+| Open http://127.0.0.1:8080/mcp without a key | `401`, missing or invalid key |
+| Sign in with a wrong password | No link |
+| Sign in correctly and connect with your link | The three tools |
+| Run `python users.py remove <name>` | That link stops working |
 
-```python
-import asyncio
-
-from mcp import Client
-
-URL = "http://127.0.0.1:8080/mcp"
-KEY = "paste-your-key-here"
-
-
-async def list_tools(url):
-    try:
-        async with Client(url) as client:
-            print("Allowed:", [t.name for t in (await client.list_tools()).tools])
-    except Exception:
-        print("Rejected")
-
-
-async def main():
-    await list_tools(URL)                  # no key
-    await list_tools(f"{URL}?key=wrong")   # wrong key
-    await list_tools(f"{URL}?key={KEY}")   # your key
-
-
-asyncio.run(main())
-```
-
-You should see `Rejected`, `Rejected`, then the three tools. Do not commit the file with your key in it.
+A client can also send the key as a header, `Authorization: Bearer <key>`, which is safer than putting it in the URL.
 
 ## Connect Claude Desktop
 
-### To the server on your laptop
+The login page shows these steps with your own link filled in.
 
-This needs [Node.js](https://nodejs.org). The `mcp-remote` package connects Claude Desktop to your local server and adds the key.
-
-1. Start the server.
-2. In Claude Desktop, open **Settings > Developer > Edit Config** and add:
+**Server on your laptop** (needs [Node.js](https://nodejs.org)): open **Settings > Developer > Edit Config**, add this, then quit and reopen Claude Desktop.
 
 ```json
 {
   "mcpServers": {
     "restaurant": {
       "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "http://127.0.0.1:8080/mcp",
-        "--allow-http",
-        "--no-oauth",
-        "--header",
-        "Authorization:${AUTH_HEADER}"
-      ],
-      "env": { "AUTH_HEADER": "Bearer paste-your-key-here" }
+      "args": ["-y", "mcp-remote", "paste-your-MCP-link-here", "--allow-http", "--no-oauth"]
     }
   }
 }
 ```
 
-3. Quit Claude Desktop completely and open it again.
-4. Ask: "Which Indian restaurants serve biryani?"
+**Deployed server:** open Claude's **Connectors** settings, add a custom connector and paste your `https` link. Choose no sign-in, because the key is already in the link. On Team or Enterprise plans, an owner adds the connector.
 
-Change the key in the config to a wrong one and restart: the tools disappear.
+Then ask: "Which Indian restaurants serve biryani?"
 
-### To a deployed server
+## Before putting it online
 
-Custom connectors are reached from Anthropic's servers, so the address must be public and use `https`.
-
-1. Add a custom connector in Claude's **Connectors** settings. On Team or Enterprise plans, an owner adds it.
-2. Enter `https://your-server/mcp`.
-3. Choose **API key** as the sign-in method, sent as `Authorization: Bearer`, and paste the key.
-
-If that option is not offered, choose no sign-in and use `https://your-server/mcp?key=<key>`.
-
-## Deploy
-
-1. Set `MCP_API_KEYS` in your host's environment settings, not in a file.
-2. Start with `python mcp_server.py --http --host 0.0.0.0 --port $PORT`.
-
-Every existing client must now send a key, or it gets `401`.
+This version is meant to run on your own computer. **Anyone who can open the login page can create an account and use the tools.** Before hosting it publicly, limit who can sign up. Free hosting may also erase `users.db` on each restart.
 
 ## Without a key: stdio
 
@@ -199,12 +151,14 @@ The type hints become the argument schema and the docstring becomes the descript
 ```text
 backend/
   mcp_server.py    the MCP server and its tools
-  auth.py          the API key check
+  users.py         accounts in SQLite
+  auth.py          keys and the check on each request
+  login.py         the login page
   data.py          sample restaurant data
-  .env.example     where your keys go
+  .env.example     where the secret goes
   tests/           tool tests and security tests
 ```
 
 ## What this does not cover
 
-API keys identify who may connect. There is no login page, expiry, rate limit or per-tool permission. For user sign-in, MCP supports OAuth.
+This is a teaching example. There is no key expiry, rate limit, password reset or per-tool permission, and the page shows your password back to you, which a real product would not. A real product would use OAuth. Changing `MCP_SECRET` cancels every key.

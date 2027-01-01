@@ -3,8 +3,8 @@
 Run over stdio (default, what MCP clients launch):  python mcp_server.py
 Run over HTTP for remote clients:                   python mcp_server.py --http [--port 8080]
 
-Over HTTP every request needs an API key (see auth.py). Set the accepted keys in
-MCP_API_KEYS, separated by commas.
+Over HTTP every request needs a personal key. Users create an account at /login
+and get theirs there (see login.py, users.py and auth.py). Set MCP_SECRET first.
 
 Each function marked @mcp.tool() is published to clients. Its name, docstring and
 type hints tell a model what the tool does and which arguments it takes.
@@ -20,12 +20,14 @@ import uvicorn
 from dotenv import load_dotenv
 from mcp.server.mcpserver import MCPServer
 
-from auth import ApiKeyMiddleware
+from auth import LOGIN_PATH, KeyCheck
 from data import DATES, RESTAURANTS
+from login import login_page
 
 load_dotenv(Path(__file__).with_name(".env"))
 
 mcp = MCPServer("restaurant")
+mcp.custom_route(LOGIN_PATH, methods=["GET", "POST"])(login_page)
 
 
 @mcp.tool()
@@ -76,11 +78,11 @@ def main() -> None:
         mcp.run()  # stdio: the client starts this process itself, so no key is needed
         return
 
-    api_keys = [k.strip() for k in os.getenv("MCP_API_KEYS", "").split(",") if k.strip()]
-    if not api_keys:
-        parser.error("set MCP_API_KEYS before using --http, so the server is never left open")
+    if len(os.getenv("MCP_SECRET", "")) < 32:
+        parser.error("set MCP_SECRET (32+ characters) before using --http")
 
-    app = ApiKeyMiddleware(mcp.streamable_http_app(host=args.host), api_keys)
+    app = KeyCheck(mcp.streamable_http_app(host=args.host))
+    print(f"Sign in at http://127.0.0.1:{args.port}{LOGIN_PATH}")
     # No access log: it would write keys sent in the URL into the logs.
     uvicorn.run(app, host=args.host, port=args.port, access_log=False)
 
