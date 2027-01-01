@@ -1,16 +1,18 @@
-# MCP Basics: Restaurant Tool Server
+# MCP Basics: a secured restaurant tool server
 
-A small [MCP](https://modelcontextprotocol.io) server that offers restaurant tools. Any MCP client, such as an agent, an IDE or the MCP Inspector, can connect to it and call them.
+A small [MCP](https://modelcontextprotocol.io) server with three restaurant tools, protected by API keys. It shows how to publish tools and how to stop strangers from using them.
 
-## The idea in 30 seconds
-
-- A **tool** is a function with a name, typed arguments and a description.
-- An **MCP server** publishes tools.
-- An **MCP client** lists those tools and calls them.
+## How it works
 
 ```text
-MCP client  --- list tools / call tool --->  mcp_server.py  --->  data.py
+MCP client  --- request + API key --->  auth.py  --->  mcp_server.py  --->  data.py
+                                           |
+                                           +---> 401 if the key is missing or wrong
 ```
+
+- A **tool** is a function with a name, typed arguments and a description.
+- An **MCP server** publishes tools. An **MCP client** lists and calls them.
+- An **API key** is a long secret string. The server accepts only the keys you chose.
 
 ## Tools
 
@@ -20,14 +22,11 @@ MCP client  --- list tools / call tool --->  mcp_server.py  --->  data.py
 | `check_reservation_availability` | `restaurant_name`, `date`, `party_size` | Whether that date is free |
 | `get_specialities` | `query` (cuisine, dish or empty) | Signature dishes and who serves them |
 
-All data is sample data written into [backend/data.py](backend/data.py). Cuisines are Indian, Italian, Chinese and Mexican. Availability exists only for **2024-11-15 to 2024-11-17**, `party_size` does not change the answer, and nothing is actually booked.
-
-## Requirements
-
-- Python 3.10 or newer
-- No API keys
+All data is sample data in [backend/data.py](backend/data.py). Availability exists only for **2024-11-15 to 2024-11-17**, and nothing is actually booked.
 
 ## Setup
+
+You need Python 3.10 or newer.
 
 ```bash
 git clone https://github.com/manishpolishetty51-pixel/mcp-basics.git
@@ -51,74 +50,127 @@ Install the dependencies:
 pip install -r requirements.txt
 ```
 
+## Create an API key
+
+Make a random key:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Copy `backend/.env.example` to `backend/.env` and paste the key:
+
+```ini
+MCP_API_KEYS=paste-your-key-here
+```
+
+For several people, give each one their own key, separated by commas. To remove someone's access, delete their key and restart the server. Never commit `.env`.
+
 ## Run the server
 
-Run these from `backend/` with the environment active.
+From `backend/`:
 
 ```bash
-# Over HTTP, at http://127.0.0.1:8080/mcp
 python mcp_server.py --http
-
-# Over stdio, for clients that start the server themselves
-python mcp_server.py
 ```
 
-In stdio mode the server waits silently for a client. That is expected.
+It listens at `http://127.0.0.1:8080/mcp`. It will not start without a key.
 
-When hosting it, add `--host 0.0.0.0 --port <port>`. The server has no authentication, so anyone who has the address can call every tool.
+## Send the key
 
-## Try it
+| Way | How | When to use it |
+|---|---|---|
+| Header | `Authorization: Bearer <key>` | Preferred |
+| URL | `/mcp?key=<key>` | When a client only accepts a URL |
 
-### Option 1: MCP Inspector (a web page, needs Node.js)
+A key in a URL is easy to leak through screenshots, browser history and proxy logs. Over the internet, always use `https`.
 
-Start the server with `--http`, then in a second terminal:
+## See the security working
 
-```bash
-npx @modelcontextprotocol/inspector
-```
-
-Choose **Streamable HTTP**, enter `http://127.0.0.1:8080/mcp`, connect, and open **Tools**.
-
-### Option 2: a few lines of Python
-
-Start the server with `--http`. Save this as `client.py` and run it in a second terminal with the same environment:
+With the server running, save this as `client.py`, put your key in it, and run it in a second terminal with the same environment:
 
 ```python
 import asyncio
 
 from mcp import Client
 
+URL = "http://127.0.0.1:8080/mcp"
+KEY = "paste-your-key-here"
+
+
+async def list_tools(url):
+    try:
+        async with Client(url) as client:
+            print("Allowed:", [t.name for t in (await client.list_tools()).tools])
+    except Exception:
+        print("Rejected")
+
 
 async def main():
-    async with Client("http://127.0.0.1:8080/mcp") as client:
-        for tool in (await client.list_tools()).tools:
-            print(tool.name, "-", tool.description)
-
-        result = await client.call_tool(
-            "search_restaurants_by_cuisine", {"cuisine_type": "Indian"}
-        )
-        print(result.structured_content)
+    await list_tools(URL)                  # no key
+    await list_tools(f"{URL}?key=wrong")   # wrong key
+    await list_tools(f"{URL}?key={KEY}")   # your key
 
 
 asyncio.run(main())
 ```
 
-### Option 3: add it to an MCP client
+You should see `Rejected`, `Rejected`, then the three tools. Do not commit the file with your key in it.
 
-Point your client at the server with absolute paths:
+## Connect Claude Desktop
+
+### To the server on your laptop
+
+This needs [Node.js](https://nodejs.org). The `mcp-remote` package connects Claude Desktop to your local server and adds the key.
+
+1. Start the server.
+2. In Claude Desktop, open **Settings > Developer > Edit Config** and add:
 
 ```json
 {
   "mcpServers": {
     "restaurant": {
-      "command": "/absolute/path/to/backend/.venv/bin/python",
-      "args": ["/absolute/path/to/backend/mcp_server.py"]
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://127.0.0.1:8080/mcp",
+        "--allow-http",
+        "--no-oauth",
+        "--header",
+        "Authorization:${AUTH_HEADER}"
+      ],
+      "env": { "AUTH_HEADER": "Bearer paste-your-key-here" }
     }
   }
 }
 ```
 
-On Windows the command ends in `.venv/Scripts/python.exe`. The included [.mcp.json](.mcp.json) uses that Windows path.
+3. Quit Claude Desktop completely and open it again.
+4. Ask: "Which Indian restaurants serve biryani?"
+
+Change the key in the config to a wrong one and restart: the tools disappear.
+
+### To a deployed server
+
+Custom connectors are reached from Anthropic's servers, so the address must be public and use `https`.
+
+1. Add a custom connector in Claude's **Connectors** settings. On Team or Enterprise plans, an owner adds it.
+2. Enter `https://your-server/mcp`.
+3. Choose **API key** as the sign-in method, sent as `Authorization: Bearer`, and paste the key.
+
+If that option is not offered, choose no sign-in and use `https://your-server/mcp?key=<key>`.
+
+## Deploy
+
+1. Set `MCP_API_KEYS` in your host's environment settings, not in a file.
+2. Start with `python mcp_server.py --http --host 0.0.0.0 --port $PORT`.
+
+Every existing client must now send a key, or it gets `401`.
+
+## Without a key: stdio
+
+`python mcp_server.py` (no `--http`) talks to the program that started it and opens no network port, so it needs no key. The included [.mcp.json](.mcp.json) uses this mode with a Windows path.
 
 ## Run the tests
 
@@ -140,17 +192,19 @@ def count_restaurants(cuisine_type: str) -> int:
     return len(search_restaurants_by_cuisine(cuisine_type))
 ```
 
-The type hints become the argument schema and the docstring becomes the description. Restart the server to see it. Then add the name to `EXPECTED_TOOLS` in [backend/tests/test_mcp_server.py](backend/tests/test_mcp_server.py), or the listing test will fail.
-
-## Use it from an agent
-
-[Full-Restaurant-Agent](https://github.com/manishpolishetty51-pixel/Full-Restaurant-Agent) is an app whose LLM calls these tools over MCP.
+The type hints become the argument schema and the docstring becomes the description. Then add the name to `EXPECTED_TOOLS` in [backend/tests/test_mcp_server.py](backend/tests/test_mcp_server.py). The key check covers new tools automatically.
 
 ## Project layout
 
 ```text
 backend/
   mcp_server.py    the MCP server and its tools
+  auth.py          the API key check
   data.py          sample restaurant data
-  tests/           MCP tests
+  .env.example     where your keys go
+  tests/           tool tests and security tests
 ```
+
+## What this does not cover
+
+API keys identify who may connect. There is no login page, expiry, rate limit or per-tool permission. For user sign-in, MCP supports OAuth.

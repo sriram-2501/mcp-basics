@@ -1,7 +1,10 @@
 """Restaurant MCP server.
 
 Run over stdio (default, what MCP clients launch):  python mcp_server.py
-Run over HTTP for remote agents:                    python mcp_server.py --http [--port 8080]
+Run over HTTP for remote clients:                   python mcp_server.py --http [--port 8080]
+
+Over HTTP every request needs an API key (see auth.py). Set the accepted keys in
+MCP_API_KEYS, separated by commas.
 
 Each function marked @mcp.tool() is published to clients. Its name, docstring and
 type hints tell a model what the tool does and which arguments it takes.
@@ -10,10 +13,17 @@ stdio uses stdout for the protocol, so nothing in this process may print to it.
 """
 
 import argparse
+import os
+from pathlib import Path
 
+import uvicorn
+from dotenv import load_dotenv
 from mcp.server.mcpserver import MCPServer
 
+from auth import ApiKeyMiddleware
 from data import DATES, RESTAURANTS
+
+load_dotenv(Path(__file__).with_name(".env"))
 
 mcp = MCPServer("restaurant")
 
@@ -62,10 +72,17 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
 
-    if args.http:
-        mcp.run("streamable-http", host=args.host, port=args.port)
-    else:
-        mcp.run()  # stdio transport
+    if not args.http:
+        mcp.run()  # stdio: the client starts this process itself, so no key is needed
+        return
+
+    api_keys = [k.strip() for k in os.getenv("MCP_API_KEYS", "").split(",") if k.strip()]
+    if not api_keys:
+        parser.error("set MCP_API_KEYS before using --http, so the server is never left open")
+
+    app = ApiKeyMiddleware(mcp.streamable_http_app(host=args.host), api_keys)
+    # No access log: it would write keys sent in the URL into the logs.
+    uvicorn.run(app, host=args.host, port=args.port, access_log=False)
 
 
 if __name__ == "__main__":
