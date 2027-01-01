@@ -1,41 +1,48 @@
-# MCP Basics: a secured restaurant tool server
+# Restaurant MCP Server with Login
 
-A small [MCP](https://modelcontextprotocol.io) server with three restaurant tools, protected by a login. It shows how to publish tools and how to stop strangers from using them.
+A small [MCP](https://modelcontextprotocol.io) server with three restaurant tools. Only signed-in users can call them. Built for learning how to publish tools and protect them.
+
+**Contents:** [How it works](#how-it-works) · [Quick start](#quick-start) · [Connect Claude Desktop](#connect-claude-desktop) · [Security](#security) · [Add a tool](#add-a-tool)
 
 ## How it works
 
 ```text
-1. You      ---  create account       --->  /login   --->  your personal MCP link
-2. Claude   ---  MCP link (with key)  --->  auth.py  --->  mcp_server.py  --->  data.py
-                                              |
-                                              +---> 401 if the key is missing or wrong
+1. Sign up    you      ---  username + password  --->  /login  --->  your MCP link
+2. Use tools  Claude   ---  MCP link (has key)   --->  auth.py --->  mcp_server.py
+                                                          |
+                                                          +--->  401 without a valid key
 ```
 
-- A **tool** is a function with a name, typed arguments and a description.
-- An **MCP server** publishes tools. An **MCP client** lists and calls them.
-- A **key** identifies you. The server creates it from your account and a secret only it knows. Accounts are kept in a small SQLite file; keys are not stored.
+| Term | Meaning |
+|---|---|
+| **Tool** | A function with a name, typed arguments and a description |
+| **MCP server** | Publishes tools |
+| **MCP client** | Lists and calls tools, for example Claude Desktop |
+| **Key** | Proof of who you are, inside your MCP link |
 
-## Tools
+### The tools
 
 | Tool | Arguments | Returns |
 |---|---|---|
 | `search_restaurants_by_cuisine` | `cuisine_type` | Restaurants with rating and price |
-| `check_reservation_availability` | `restaurant_name`, `date`, `party_size` | Whether that date is free |
 | `get_specialities` | `query` (cuisine, dish or empty) | Signature dishes and who serves them |
+| `check_reservation_availability` | `restaurant_name`, `date`, `party_size` | Whether that date is free |
 
-All data is sample data in [backend/data.py](backend/data.py). Availability exists only for **2024-11-15 to 2024-11-17**, and nothing is actually booked.
+The data is made up. Availability exists only for **15 to 17 November 2024**, and nothing is booked.
 
-## Setup
+## Quick start
 
 You need Python 3.10 or newer.
 
+**1. Get the code**
+
 ```bash
-git clone https://github.com/manishpolishetty51-pixel/mcp-basics.git
+git clone https://github.com/sriram-2501/mcp-basics.git
 cd mcp-basics/backend
 python -m venv .venv
 ```
 
-Activate the environment:
+**2. Activate and install**
 
 ```bash
 # Windows (PowerShell)
@@ -45,95 +52,94 @@ Activate the environment:
 source .venv/bin/activate
 ```
 
-Install the dependencies:
-
 ```bash
 pip install -r requirements.txt
 ```
 
-## Set the secret
+**3. Set the secret**
 
-Copy `backend/.env.example` to `backend/.env` and add a long random text:
-
-```ini
-MCP_SECRET=paste-a-long-random-text
-```
-
-Make the text with:
+Make a random text:
 
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-## Run the server and create an account
+Copy `.env.example` to `.env` and paste it in:
 
-From `backend/`:
+```ini
+MCP_SECRET=paste-it-here
+```
+
+**4. Run the server**
 
 ```bash
 python mcp_server.py --http
 ```
 
-Open http://127.0.0.1:8080/login, type any username and password, and click **Create account**. The page shows your login and your MCP link. Next time, click **Sign in**.
+**5. Create your account**
 
-## Manage users
+Open http://127.0.0.1:8080/login, choose a username and password, and click **Create account**. The page shows your MCP link and the Claude Desktop config. Next time, click **Sign in**.
+
+## Connect Claude Desktop
+
+You need [Node.js](https://nodejs.org). Keep the server running.
+
+1. In Claude Desktop, open **Settings > Developer > Edit Config**.
+2. Add the config from your login page. It looks like this:
+
+   ```json
+   {
+     "mcpServers": {
+       "restaurant": {
+         "command": "npx",
+         "args": ["-y", "mcp-remote", "paste-your-MCP-link-here", "--allow-http", "--no-oauth"]
+       }
+     }
+   }
+   ```
+
+3. Quit Claude Desktop completely and open it again.
+4. Ask: "Which Indian restaurants serve biryani?"
+
+## Security
+
+### See it working
+
+| Try | Result |
+|---|---|
+| Open http://127.0.0.1:8080/mcp without a key | Rejected with `401` |
+| Sign in with a wrong password | No link |
+| Connect with your link | The three tools appear |
+| Remove your account, then try the link again | Rejected with `401` |
+
+### Manage users
 
 ```bash
 python users.py list
 python users.py remove asha
 ```
 
-Removing a user cancels their link immediately. Passwords are stored as hashes in `users.db`, which Git ignores.
+Removing a user cancels their link immediately.
 
-## See the security working
+### How a key is made and checked
 
-| Try | Result |
-|---|---|
-| Open http://127.0.0.1:8080/mcp without a key | `401`, missing or invalid key |
-| Sign in with a wrong password | No link |
-| Sign in correctly and connect with your link | The three tools |
-| Run `python users.py remove <name>` | That link stops working |
-
-A client can also send the key as a header, `Authorization: Bearer <key>`, which is safer than putting it in the URL.
-
-## Connect Claude Desktop
-
-The login page shows these steps with your own link filled in.
-
-**Server on your laptop** (needs [Node.js](https://nodejs.org)): open **Settings > Developer > Edit Config**, add this, then quit and reopen Claude Desktop.
-
-```json
-{
-  "mcpServers": {
-    "restaurant": {
-      "command": "npx",
-      "args": ["-y", "mcp-remote", "paste-your-MCP-link-here", "--allow-http", "--no-oauth"]
-    }
-  }
-}
+```text
+key = username . HMAC-SHA256(secret, username + password hash)
 ```
 
-**Deployed server:** open Claude's **Connectors** settings, add a custom connector and paste your `https` link. Choose no sign-in, because the key is already in the link. On Team or Enterprise plans, an owner adds the connector.
+The server does not store keys. On each request it calculates the key again and compares. A client can send it in the link (`?key=`) or as a header (`Authorization: Bearer <key>`), which is safer.
 
-Then ask: "Which Indian restaurants serve biryani?"
+### Limits
 
-## Before putting it online
+This is a teaching example meant to run on your own computer.
 
-This version is meant to run on your own computer. **Anyone who can open the login page can create an account and use the tools.** Before hosting it publicly, limit who can sign up. Free hosting may also erase `users.db` on each restart.
+- **Anyone who can open the login page can create an account.** Limit sign-up before putting it online.
+- Accounts are in `users.db`, which free hosting may erase on restart.
+- There is no rate limit, password reset or key expiry, and the page shows your password back to you.
 
-## Without a key: stdio
+A real product would use OAuth.
 
-`python mcp_server.py` (no `--http`) talks to the program that started it and opens no network port, so it needs no key. The included [.mcp.json](.mcp.json) uses this mode with a Windows path.
-
-## Run the tests
-
-From `backend/`:
-
-```bash
-pip install pytest
-python -m pytest tests
-```
-
-## Add your own tool
+## Add a tool
 
 Add a function in [backend/mcp_server.py](backend/mcp_server.py):
 
@@ -144,21 +150,27 @@ def count_restaurants(cuisine_type: str) -> int:
     return len(search_restaurants_by_cuisine(cuisine_type))
 ```
 
-The type hints become the argument schema and the docstring becomes the description. Then add the name to `EXPECTED_TOOLS` in [backend/tests/test_mcp_server.py](backend/tests/test_mcp_server.py). The key check covers new tools automatically.
+The type hints become the argument schema and the docstring becomes the description. It is protected by the key check automatically. Add its name to `EXPECTED_TOOLS` in [backend/tests/test_mcp_server.py](backend/tests/test_mcp_server.py).
+
+## Tests
+
+From `backend/`:
+
+```bash
+pip install pytest
+python -m pytest tests
+```
 
 ## Project layout
 
 ```text
 backend/
-  mcp_server.py    the MCP server and its tools
-  users.py         accounts in SQLite
-  auth.py          keys and the check on each request
-  login.py         the login page
-  data.py          sample restaurant data
-  .env.example     where the secret goes
-  tests/           tool tests and security tests
+  mcp_server.py   the MCP server and its tools
+  login.py        the login page
+  users.py        accounts (SQLite, hashed passwords)
+  auth.py         keys and the check on each request
+  data.py         sample restaurant data
+  tests/          tool and security tests
 ```
 
-## What this does not cover
-
-This is a teaching example. There is no key expiry, rate limit, password reset or per-tool permission, and the page shows your password back to you, which a real product would not. A real product would use OAuth. Changing `MCP_SECRET` cancels every key.
+Running `python mcp_server.py` without `--http` uses stdio: only the program that started it can talk to it, so no key is needed.
